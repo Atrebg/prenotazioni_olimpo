@@ -105,7 +105,7 @@ def test_piantina_salvata_dall_editor(verificatore):
     sala = carica_sala(salvata)
     assert sala["turni"] == TURNI and sala["piantina"] == dati
     p = Piantina(dati)
-    assert len(p.tavoli) == 30 and p.posti_per_turno() == 141 - 2 + 1 + 4 and p.capacita() == [2, 3, 4, 6, 8, 10, 20]
+    assert len(p.tavoli) == 30 and p.posti_per_turno() == 151 - 2 + 1 + 4 and p.capacita() == [2, 3, 4, 6, 8, 10, 20]
     assert verificatore.leggi_sala(str(salvata)) == dati
     pren = in_arrivo(("A", 3, "20:00"), ("B", 4, "21:30"))
     sol = ordine(sala, pren)
@@ -136,7 +136,7 @@ def test_piantina_salvata_dall_editor_con_elementi_fissi(verificatore):
     sala = carica_sala(salvata)
     assert sala["turni"] == TURNI and sala["piantina"] == dati
     p = Piantina(dati)
-    assert len(p.tavoli) == 30 and p.posti_per_turno() == 141 and p.capacita() == [2, 3, 4, 6, 8, 10, 20]
+    assert len(p.tavoli) == 30 and p.posti_per_turno() == 151 and p.capacita() == [2, 3, 4, 6, 8, 10, 20]
     assert verificatore.leggi_sala(str(salvata)) == dati
     pren = in_arrivo(("A", 6, "20:00"), ("B", 2, "21:30"))
     sol = ordine(sala, pren)
