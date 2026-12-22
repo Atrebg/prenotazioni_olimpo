@@ -118,6 +118,41 @@ describe("piantina e riepilogo senza modello", () => {
     await gestisciUpdate({ ...dipSenzaModello(), chiama }, { ...cfg(r.fetchImpl), disegna: png }, msg(1, 111, "piantina di sabato"));
     expect(r.telegram.slice(1).map((t) => t.metodo)).toEqual(["sendMessage", "sendPhoto", "sendPhoto"]);
   });
+  const conStrumenti = (...c: [string, object][]) => {
+    let n = 0;
+    return async () => (n++ ? { role: "assistant", content: "✓" } : { role: "assistant", content: null, tool_calls: c.map(([nome, args], i) => chiamata(String(i), nome, args)) }) as MessaggioModello;
+  };
+  const rossi: [string, object] = ["registra", { nome: "Rossi", coperti: 4, data: SABATO, turno: 1, unita: "t14" }];
+  it("dopo una modifica manda da sola la piantina, solo del turno cambiato", async () => {
+    const r = rete([]);
+    await gestisciUpdate({ ...dipSenzaModello(), chiama: conStrumenti(rossi) }, { ...cfg(r.fetchImpl), disegna: png }, msg(1, 111, "Rossi 4"));
+    const foto = r.telegram.filter((t) => t.metodo === "sendPhoto");
+    expect(foto.map((f) => f.corpo.caption)).toEqual([expect.stringMatching(/primo turno.*4 coperti/)]);
+    expect(r.telegram.at(-2)!.metodo).toBe("sendMessage"); // prima la risposta, poi l'immagine
+  });
+  it("se una prenotazione cambia turno manda tutti e due", async () => {
+    const r = rete([]);
+    const sposta: [string, object] = ["modifica", { data: SABATO, prenotazione_id: "P1", nuovo_turno: 2, unita: "t14", cliente_ha_accettato: true }];
+    const dip = dipSenzaModello();
+    await gestisciUpdate({ ...dip, chiama: conStrumenti(rossi) }, cfg(r.fetchImpl), msg(1, 111, "a"));
+    const r2 = rete([]);
+    await gestisciUpdate({ ...dip, chiama: conStrumenti(sposta) }, { ...cfg(r2.fetchImpl), disegna: png }, msg(2, 111, "b"));
+    expect(r2.telegram.filter((t) => t.metodo === "sendPhoto")).toHaveLength(2);
+  });
+  it("se non cambia niente non manda immagini, e se è stata chiesta non la manda due volte", async () => {
+    const r = rete([]);
+    await gestisciUpdate({ ...dipSenzaModello(), chiama: conStrumenti(["stato_serata", { data: SABATO }]) }, { ...cfg(r.fetchImpl), disegna: png }, msg(1, 111, "a"));
+    expect(r.telegram.filter((t) => t.metodo === "sendPhoto")).toHaveLength(0);
+    await gestisciUpdate({ ...dipSenzaModello(), chiama: conStrumenti(rossi, ["mostra_piantina", { data: SABATO }]) }, { ...cfg(r.fetchImpl), disegna: png }, msg(2, 111, "b"));
+    expect(r.telegram.filter((t) => t.metodo === "sendPhoto")).toHaveLength(2);
+  });
+  it("se l'immagine non riesce lo dice, senza far credere che la prenotazione sia persa", async () => {
+    const r = rete([]);
+    const rotto = async () => { throw new Error("disegno"); };
+    const e = await gestisciUpdate({ ...dipSenzaModello(), chiama: conStrumenti(rossi) }, { ...cfg(r.fetchImpl), disegna: rotto }, msg(1, 111, "a"));
+    expect(e.stato).toBe("risposto");
+    expect(r.inviati().map((t) => t.corpo.text)).toEqual(["✓", expect.stringMatching(/piantina.*prenotazioni sono salvate/i)]);
+  });
   it("tre opzioni vanno su due righe", async () => {
     const r = rete([]);
     await inviaMessaggio(cfg(r.fetchImpl), "111", "x", ["a", "b", "c"]);

@@ -18,6 +18,7 @@ regole dure e scrive lo stato solo se il piano del turno è ammesso. Sostituisce
   perché restino 80 cm da bordo a bordo dei tavoli, sedie escluse. Si calcola con `npm run genera` (circa un minuto, poi
   resta in memoria finché la sala non cambia). Dove il disegno è già più stretto, il pezzo non peggiora la distanza.
 - `src/mappa.ts` + `src/immagine.ts`: la sala della serata, un'immagine per turno (`/piantina`, pulsanti, `mostra_piantina`).
+  Dopo ogni modifica parte da sola quella dei turni cambiati.
 - `src/agente.ts`: il giro messaggio → strumenti → risposta (tetto di 8 giri), storia breve, bozza in sospeso che scade
   dopo 15 minuti. Il prompt include le regole di `../agente/regole.md`.
 - `src/openrouter.ts`: client OpenRouter (fetch). `src/store.ts` (memoria) e `src/store-file.ts` (file JSON, prove locali).

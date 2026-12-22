@@ -50,6 +50,7 @@ COSA FAI
 - Non dire mai che un turno è "pieno" se cerca_posto non risponde dimostrato_pieno=true. Altrimenti di': "non ho trovato posto".
 - Se il turno chiesto è pieno e l'altro ha posto, PROPONI l'altro turno e registra solo dopo il sì del cliente (che ti riporta il proprietario).
 - Alcune regole le può rompere solo il proprietario (campo "deroghe": tavolo grande a un gruppo piccolo, passaggio del cameriere). Se cerca_posto dà solo opzioni con deroghe, guarda anche l'altro turno, poi chiedi con memorizza_bozza dicendo cosa è rimasto (es. "È rimasto solo il tondo da 10: metto lì Rossi in 3, propongo il secondo turno o rifiuto?") e i pulsanti. Registra con proprietario_conferma=true solo dopo il suo sì.
+- Dopo ogni modifica la piantina aggiornata parte da sola: non annunciarla e non usare mostra_piantina per quello.
 - Se il proprietario vuole vedere la sala o i tavoli di una serata usa mostra_piantina.
 - "Sabato prossimo" detto prima di sabato è ambiguo (questo o quello dopo): chiedi quale, con le due date come pulsanti. "Sabato" da solo è il primo che viene.
 - Un orario lontano dai turni (turno_per_orario: lontano) non si registra senza il sì: proponi il turno più vicino.
@@ -78,7 +79,7 @@ function esito(e: unknown): string {
 export interface Risposta {
   testo: string;
   opzioni?: string[]; // pulsanti per la domanda in sospeso, se l'agente ne ha dati
-  serate?: string[]; // serate cambiate da questo messaggio
+  cambiate?: { data: string; turni: number[] }[]; // serate e turni cambiati da questo messaggio
   piantine?: string[]; // serate di cui mandare la piantina
 }
 
@@ -92,7 +93,7 @@ export async function rispondi(dip: Dipendenze, mittente: string, testo: string)
   const maxGiri = dip.maxGiri ?? 8;
   const storiaMax = dip.storiaMax ?? 12;
   const scadenzaMs = (dip.scadenzaBozzaMin ?? 15) * 60_000;
-  const ctx: Contesto = { sala: dip.sala, store: dip.store, adesso, mittente, messaggio: crypto.randomUUID(), scritto: [], serate: new Set(), piantine: [] };
+  const ctx: Contesto = { sala: dip.sala, store: dip.store, adesso, mittente, messaggio: crypto.randomUUID(), scritto: [], serate: new Map(), piantine: [] };
   // se qualcosa è già stato scritto, un errore dopo non deve far credere il contrario
   const oppure = (msg: string) =>
     ctx.scritto.length ? `Ho già scritto:\n${ctx.scritto.join("\n")}\nPoi c'è stato un errore tecnico: non ripetere il messaggio, controlla il riepilogo.` : msg;
@@ -146,7 +147,7 @@ export async function rispondi(dip: Dipendenze, mittente: string, testo: string)
     }
   } catch (e) {
     dip.traccia?.({ strumento: "(errore)", args: {}, esito: String(e) });
-    return { testo: oppure(MSG_ERRORE), serate: [...ctx.serate] };
+    return { testo: oppure(MSG_ERRORE), cambiate: [...ctx.serate].map(([data, t]) => ({ data, turni: [...t].sort() })) };
   }
   risposta ??= oppure(MSG_TROPPI_GIRI);
 
@@ -156,5 +157,5 @@ export async function rispondi(dip: Dipendenze, mittente: string, testo: string)
   if (scaduta && dopo.bozza?.creata_il === bozzaScadutaDel) delete dopo.bozza; // quella scaduta se ne va, una nuova resta
   await dip.store.salvaConversazione(mittente, dopo);
   const nuova = dopo.bozza && dopo.bozza.creata_il !== conv.bozza?.creata_il;
-  return { testo: risposta, ...(nuova && dopo.bozza?.opzioni?.length ? { opzioni: dopo.bozza.opzioni } : {}), serate: [...ctx.serate], piantine: ctx.piantine };
+  return { testo: risposta, ...(nuova && dopo.bozza?.opzioni?.length ? { opzioni: dopo.bozza.opzioni } : {}), cambiate: [...ctx.serate].map(([data, t]) => ({ data, turni: [...t].sort() })), piantine: ctx.piantine };
 }

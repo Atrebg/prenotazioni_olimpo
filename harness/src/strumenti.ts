@@ -16,9 +16,9 @@ export interface Contesto {
   mittente: string;
   /** Identifica il messaggio del proprietario a cui si sta rispondendo. */
   messaggio: string;
-  /** Righe di ciò che è stato scritto rispondendo a questo messaggio, e le serate toccate. */
+  /** Righe di ciò che è stato scritto rispondendo a questo messaggio, e i turni toccati di ogni serata. */
   scritto: string[];
-  serate: Set<string>;
+  serate: Map<string, Set<number>>; // data -> turni cambiati
   /** Serate di cui mandare la piantina dopo la risposta. */
   piantine: string[];
 }
@@ -125,12 +125,12 @@ function esigiPianoValido(sala: Sala, posti: Posto[]): void {
   if (errori.length) throw new ErroreStrumento(`piano non ammesso: ${errori.join("; ")}`);
 }
 
-async function salva(ctx: Contesto, s: Serata, riga: string): Promise<void> {
+async function salva(ctx: Contesto, s: Serata, riga: string, turni: number[]): Promise<void> {
   s.versione += 1;
   ctx.sala.turni.forEach((_, i) => sistemaLungo(attive(s, i)));
   await ctx.store.salvaSerata(s);
   ctx.scritto.push(riga);
-  ctx.serate.add(s.data);
+  ctx.serate.set(s.data, new Set([...(ctx.serate.get(s.data) ?? []), ...turni]));
 }
 
 export function nomeTurno(sala: Sala, t: number): string {
@@ -412,7 +412,7 @@ export const STRUMENTI: Strumento[] = [
       s.prenotazioni.push(nuova);
       s.prossimo_id += 1;
       const riga = conferma(ctx.sala, nuova);
-      await salva(ctx, s, riga);
+      await salva(ctx, s, riga, [t]);
       return { registrata: true, id, conferma: riga };
     },
   },
@@ -426,7 +426,7 @@ export const STRUMENTI: Strumento[] = [
       const p = trovaPrenotazione(s, a.prenotazione_id);
       p.stato = "annullata";
       const testo = `✓ Annullata: ${p.nome} · ${p.coperti} · ${dataBreve(data)} · ${nomeTurno(ctx.sala, p.turno)}`;
-      await salva(ctx, s, testo);
+      await salva(ctx, s, testo, [p.turno]);
       return { annullata: true, testo };
     },
   },
@@ -480,7 +480,7 @@ export const STRUMENTI: Strumento[] = [
       p.turno = turnoNuovo;
       if (a.note !== undefined) p.note = String(a.note) || undefined;
       const riga = conferma(ctx.sala, p);
-      await salva(ctx, s, riga);
+      await salva(ctx, s, riga, [vecchio, turnoNuovo]);
       return { modificata: true, conferma: riga };
     },
   },
@@ -506,7 +506,7 @@ export const STRUMENTI: Strumento[] = [
       for (const x of attive(s, p.turno)) if (cambi.has(x.id)) x.unita = cambi.get(x.id)!;
       p.fissata = true;
       const testo = `✓ ${p.nome} fissata: ${ctx.sala.etichetta(p.unita)}`;
-      await salva(ctx, s, testo);
+      await salva(ctx, s, testo, [p.turno]);
       return { fissata: true, id: p.id, dove: ctx.sala.etichetta(p.unita), testo, avvisi };
     },
   },
@@ -520,7 +520,7 @@ export const STRUMENTI: Strumento[] = [
       const p = trovaPrenotazione(s, a.prenotazione_id);
       p.fissata = false;
       const testo = `✓ ${p.nome}: di nuovo automatica`;
-      await salva(ctx, s, testo);
+      await salva(ctx, s, testo, []); // la sala non cambia
       return { liberata: true, testo };
     },
   },

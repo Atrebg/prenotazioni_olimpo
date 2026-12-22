@@ -83,7 +83,7 @@ export async function inviaMessaggio(cfg: ConfigTelegram, chat: string, testo: s
 }
 
 /** La sala di una serata, un'immagine per turno. */
-export async function inviaPiantina(dip: Dipendenze, cfg: ConfigTelegram, chat: string, data: string): Promise<void> {
+export async function inviaPiantina(dip: Dipendenze, cfg: ConfigTelegram, chat: string, data: string, turni = dip.sala.turni.map((_, i) => i)): Promise<void> {
   const s = await dip.store.serata(data);
   const manda = async (metodo: string, campo: string, file: Blob, nome: string, didasc: string) => {
     const f = new FormData();
@@ -96,7 +96,7 @@ export async function inviaPiantina(dip: Dipendenze, cfg: ConfigTelegram, chat: 
     await manda("sendDocument", "document", new Blob([paginaSerata(dip.sala, s)], { type: "text/html" }), `sala-${data}.html`, `Sala ${dataBreve(data)}`);
     return;
   }
-  for (let t = 0; t < dip.sala.turni.length; t++) {
+  for (const t of turni) {
     const png = await cfg.disegna(svgTurno(dip.sala, s, t));
     await manda("sendPhoto", "photo", new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }), `sala-${data}-${t + 1}.png`, didascalia(dip.sala, s, t));
   }
@@ -158,8 +158,15 @@ export async function gestisciUpdate(dip: Dipendenze, cfg: ConfigTelegram, u: Up
     await api(cfg, "sendChatAction", { chat_id: chat, action: "typing" }).catch(() => undefined);
     if (await comando(dip, cfg, chat, testo)) return { stato: "risposto" };
     const r = await rispondi(dip, chat, testo);
-    await inviaMessaggio(cfg, chat, r.testo, r.opzioni ?? r.serate?.flatMap(pulsantiSerata));
-    for (const d of r.piantine ?? []) await inviaPiantina(dip, cfg, chat, d);
+    await inviaMessaggio(cfg, chat, r.testo, r.opzioni ?? r.cambiate?.flatMap((c) => pulsantiSerata(c.data)));
+    // la risposta è già arrivata: un'immagine che non parte non deve sembrare una prenotazione persa
+    try {
+      for (const c of r.cambiate ?? []) if (c.turni.length && !r.piantine?.includes(c.data)) await inviaPiantina(dip, cfg, chat, c.data, c.turni);
+      for (const d of r.piantine ?? []) await inviaPiantina(dip, cfg, chat, d);
+    } catch (e) {
+      await inviaMessaggio(cfg, chat, "Non sono riuscito a mandare la piantina, ma le prenotazioni sono salvate. Riprova con /piantina.");
+      return { stato: "risposto", motivo: `piantina: ${e instanceof Error ? e.message : String(e)}` };
+    }
     return { stato: "risposto" };
   } catch (e) {
     const motivo = e instanceof Error ? e.message : String(e);
