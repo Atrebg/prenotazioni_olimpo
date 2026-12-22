@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Harness dell'agente di sala dell'Olimpo: strumenti, validatore e giro con il modello (OpenRouter).",
   "scripts": {
-    "genera": "node scripts/genera.mjs",
+    "genera": "tsx scripts/genera.mjs",
     "pretest": "npm run genera",
     "test": "vitest run",
     "typecheck": "npm run genera && tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
@@ -20,5 +20,8 @@
     "typescript": "^5.6.0",
     "vitest": "^2.1.0",
     "wrangler": "^4.158.0"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2"
   }
 }

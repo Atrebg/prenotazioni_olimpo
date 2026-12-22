@@ -11,6 +11,13 @@ regole dure e scrive lo stato solo se il piano del turno è ammesso. Sostituisce
   pieno" per conteggio.
 - `src/strumenti.ts`: `piantina`, `turno_per_orario`, `stato_serata`, `riepilogo`, `cerca_posto`, `verifica_piano`,
   `registra`, `annulla`, `modifica`, `fissa`, `libera`, `memorizza_bozza`, `cancella_bozza`.
+- `src/deroghe.ts`: regole che può rompere solo il proprietario. Tavoli grandi ai gruppi piccoli (soglie in
+  `../olimpo/impostazioni.json`: 10 da 6 persone, 11 da 7) e passaggio del cameriere. Il codice accetta la conferma solo
+  se la domanda è di un messaggio precedente, per la stessa richiesta e da meno di 15 minuti.
+- `src/passaggi.ts` + `src/geometria.ts`: per ogni modo di dividere i blocchi, dove spostare i pezzi (al massimo 1,5 m)
+  perché restino 80 cm da bordo a bordo dei tavoli, sedie escluse. Si calcola con `npm run genera` (circa un minuto, poi
+  resta in memoria finché la sala non cambia). Dove il disegno è già più stretto, il pezzo non peggiora la distanza.
+- `src/mappa.ts` + `src/immagine.ts`: la sala della serata, un'immagine per turno (`/piantina`, pulsanti, `mostra_piantina`).
 - `src/agente.ts`: il giro messaggio → strumenti → risposta (tetto di 8 giri), storia breve, bozza in sospeso che scade
   dopo 15 minuti. Il prompt include le regole di `../agente/regole.md`.
 - `src/openrouter.ts`: client OpenRouter (fetch). `src/store.ts` (memoria) e `src/store-file.ts` (file JSON, prove locali).
@@ -39,7 +46,7 @@ npm run typecheck             # progetto Node + progetto Worker
 
 # prove in locale
 OPENROUTER_API_KEY=... npm run chat -- --verbose                      # chat da terminale
-TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_IDS=<id> OPENROUTER_API_KEY=... npm run telegram
+npm run telegram      # legge TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_IDS e OPENROUTER_API_KEY dall'ambiente o da .env (mai nel git)
 
 # Cloudflare (piano gratuito)
 npx wrangler secret put TELEGRAM_BOT_TOKEN      # idem: TELEGRAM_WEBHOOK_SECRET, OPENROUTER_API_KEY, OWNER_CHAT_IDS
@@ -48,17 +55,16 @@ TELEGRAM_BOT_TOKEN=... TELEGRAM_WEBHOOK_SECRET=... node scripts/webhook.mjs impo
 ```
 
 Per le prove in locale con Worker: `.dev.vars` (nel `.gitignore`) con gli stessi nomi dei segreti, poi `npm run dev`.
-Il modello si cambia con `OPENROUTER_MODEL` (default `google/gemini-2.5-flash`).
+Il modello si cambia con `OPENROUTER_MODEL` (default `openai/gpt-6.1-terra`, ragionamento basso).
 
 ## Stato e limiti
 
-- **Mai provato contro OpenRouter né contro Telegram veri** (nessuna chiave in questa sessione). Provato: 49 test con
-  modello e rete finti, e il Worker dentro `wrangler dev` (runtime Cloudflare): 401 senza segreto o con segreto
-  sbagliato, 200 con quello giusto. Il nome del modello di default va verificato.
-- **Passaggio del cameriere (80 cm): non implementato.** La piantina ora è in scala (quadrato = 32 unità = 80 cm), quindi
-  il controllo è fattibile, ma serve sapere cosa si sposta quando si divide un blocco.
+- Provato con OpenRouter vero il 22/12/2026 (GPT-6.1 Terra): una ventina di messaggi, circa 0,003 $ l'uno. Il Worker è
+  stato provato solo dentro `wrangler dev`, mai pubblicato.
+- Su Cloudflare la piantina arriva come pagina HTML, non come immagine (il convertitore gira solo in Node).
+- Il passaggio di 80 cm conta i bordi dei tavoli, non le sedie: con le sedie non ci starebbe nemmeno la sala di partenza.
 - Differenza dal motore CP-SAT: qui un blocco può avere un pezzo usato e il resto vuoto (il motore obbligava a riunire
   il resto); il pezzo vuoto resta libero per un'altra prenotazione.
 - `cerca_posto` prova al più **uno spostamento**: non è una ricerca esaustiva, per questo "non trovato" non vuol dire "pieno".
-- Il tavolo si indica con il numero della piantina; l'agente dà il link alla piantina (`link_piantina`), non un'immagine.
+- Il tavolo si indica con il numero della piantina; `link_piantina` dà la sala vuota, `mostra_piantina` quella della serata.
 - Lo stato non ha pulizia: le serate passate restano nello storage del Durable Object.

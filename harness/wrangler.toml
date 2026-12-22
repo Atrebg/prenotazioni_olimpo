@@ -11,6 +11,6 @@ tag = "v1"
 new_sqlite_classes = ["Olimpo"]
 
 [vars]
-OPENROUTER_MODEL = "google/gemini-2.5-flash"
+OPENROUTER_MODEL = "openai/gpt-6.1-terra"
 
 # Segreti (mai in questo file): wrangler secret put TELEGRAM_BOT_TOKEN | TELEGRAM_WEBHOOK_SECRET | OPENROUTER_API_KEY | OWNER_CHAT_IDS

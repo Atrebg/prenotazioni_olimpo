@@ -74,6 +74,28 @@ describe("giro dell'agente", () => {
   });
 });
 
+describe("errori dopo una scrittura", () => {
+  const reg = usaStrumento(chiamata("1", "registra", { nome: "Rossi", coperti: 4, data: SABATO, turno: 1, unita: "t14" }));
+  it("se il modello cade dopo aver registrato, dice cosa è già scritto", async () => {
+    const r = await gestisciMessaggio({ sala, store: new MemoriaStore(), chiama: copione([reg]).chiama, adesso: () => ADESSO }, "u", "Rossi 4");
+    expect(r).toMatch(/già scritto/);
+    expect(r).toMatch(/✓ Rossi · 4 persone/);
+    expect(r).not.toMatch(/[Nn]on ho scritto nulla/);
+  });
+  it("lo dice anche se finiscono i giri", async () => {
+    const r = await gestisciMessaggio({ sala, store: new MemoriaStore(), chiama: copione([reg]).chiama, adesso: () => ADESSO, maxGiri: 1 }, "u", "Rossi 4");
+    expect(r).toMatch(/già scritto/);
+  });
+});
+
+describe("ragionamento", () => {
+  it("rimanda al modello i reasoning_details tra uno strumento e l'altro", async () => {
+    const { chiama, viste } = copione([{ ...usaStrumento(chiamata("1", "piantina", {})), reasoning_details: [{ type: "x", data: "abc" }] }, testo("ok")]);
+    await gestisciMessaggio({ sala, store: new MemoriaStore(), chiama, adesso: () => ADESSO }, "u", "x");
+    expect(viste[1].find((m) => m.role === "assistant")!.reasoning_details).toEqual([{ type: "x", data: "abc" }]);
+  });
+});
+
 describe("domande e bozza", () => {
   it("salva la bozza, la ripresenta alla risposta e la fa scadere dopo 15 minuti", async () => {
     const store = new MemoriaStore();
@@ -141,13 +163,16 @@ describe("client OpenRouter", () => {
       richiesta = { url, ...init, corpo: JSON.parse(init.body) };
       return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ciao" } }] }), { status: 200 });
     }) as unknown as typeof fetch;
-    const chiama = clientOpenRouter({ chiave: "k", modello: "m/x", fetchImpl });
+    const chiama = clientOpenRouter({ chiave: "k", modello: "m/x", sforzo: "low", fetchImpl });
     const { STRUMENTI } = await import("../src/strumenti");
     const r = await chiama([{ role: "user", content: "hey" }], STRUMENTI);
     expect(r.content).toBe("ciao");
     expect(richiesta.url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(richiesta.headers.Authorization).toBe("Bearer k");
     expect(richiesta.corpo.model).toBe("m/x");
+    expect(richiesta.corpo.reasoning).toEqual({ effort: "low" });
+    expect(richiesta.corpo).not.toHaveProperty("temperature"); // GPT-6.1 non la accetta
+    expect(richiesta.corpo.provider).toEqual({ require_parameters: true, data_collection: "deny" });
     expect(richiesta.corpo.tools).toHaveLength(STRUMENTI.length);
     expect(richiesta.corpo.tools[0]).toMatchObject({ type: "function", function: { name: "piantina" } });
   });

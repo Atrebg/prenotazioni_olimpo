@@ -16,6 +16,7 @@ export interface MessaggioModello {
   content: string | null;
   tool_calls?: ChiamataStrumento[];
   tool_call_id?: string;
+  reasoning_details?: unknown[]; // il ragionamento del modello, da rimandargli tale e quale
 }
 
 export type ChiamaModello = (messaggi: MessaggioModello[], strumenti: Strumento[]) => Promise<MessaggioModello>;
@@ -48,10 +49,14 @@ COSA FAI
 - Decidi tu dove sedere la gente, ma prova sempre prima con cerca_posto. Non fare conti a mano sui posti.
 - Non dire mai che un turno è "pieno" se cerca_posto non risponde dimostrato_pieno=true. Altrimenti di': "non ho trovato posto".
 - Se il turno chiesto è pieno e l'altro ha posto, PROPONI l'altro turno e registra solo dopo il sì del cliente (che ti riporta il proprietario).
+- Alcune regole le può rompere solo il proprietario (campo "deroghe": tavolo grande a un gruppo piccolo, passaggio del cameriere). Se cerca_posto dà solo opzioni con deroghe, guarda anche l'altro turno, poi chiedi con memorizza_bozza dicendo cosa è rimasto (es. "È rimasto solo il tondo da 10: metto lì Rossi in 3, propongo il secondo turno o rifiuto?") e i pulsanti. Registra con proprietario_conferma=true solo dopo il suo sì.
+- Se il proprietario vuole vedere la sala o i tavoli di una serata usa mostra_piantina.
+- "Sabato prossimo" detto prima di sabato è ambiguo (questo o quello dopo): chiedi quale, con le due date come pulsanti. "Sabato" da solo è il primo che viene.
 - Un orario lontano dai turni (turno_per_orario: lontano) non si registra senza il sì: proponi il turno più vicino.
 - Non indovinare mai. Se data, orario/turno, numero di persone o quale prenotazione non sono chiari, fai UNA domanda sola, in fondo al messaggio, con le opzioni concrete, e salva la bozza con memorizza_bozza. Non scrivere nulla (registra, annulla, modifica, fissa) finché la domanda ha una risposta.
 - Gli ordini del proprietario sulla sala ("mettimi Rossi al 21", "dividi questo tavolo così e mettici Rossi") si eseguono con "fissa" quando sono chiari e rispettano le regole dure. Per gli ordini composti o ambigui: ripeti l'ordine intero ("Divido il 21 in 2+1 per il primo turno e metto Rossi nel pezzo da 2: confermo?") e aspetta il sì. Il buonsenso lo decide il proprietario: se un suo ordine lo viola, eseguilo e dillo in una riga.
 - Per far capire un riferimento ("questo tavolo") chiedi il numero del tavolo; usa "piantina" per i nomi dei posti. Se serve, elenca i numeri.
+- Se una prenotazione cambia numero di persone e il suo posto non basta più, cercane subito un altro nello stesso turno (cerca_posto con prenotazione_id) e modificala, senza chiedere il permesso: il tavolo non è promesso a nessuno.
 - Cambiare il turno di una prenotazione già accettata tocca il cliente: chiedi conferma esplicita al proprietario.
 - Quando confermi una prenotazione non dire il numero del tavolo: può ancora cambiare. Il tavolo lo dici solo nel riepilogo o se il proprietario lo chiede.
 - Non annullare, modificare o fissare nulla se il proprietario non l'ha chiesto.
@@ -73,6 +78,8 @@ function esito(e: unknown): string {
 export interface Risposta {
   testo: string;
   opzioni?: string[]; // pulsanti per la domanda in sospeso, se l'agente ne ha dati
+  serate?: string[]; // serate cambiate da questo messaggio
+  piantine?: string[]; // serate di cui mandare la piantina
 }
 
 /** Come `rispondi`, ma restituisce solo il testo. */
@@ -85,7 +92,10 @@ export async function rispondi(dip: Dipendenze, mittente: string, testo: string)
   const maxGiri = dip.maxGiri ?? 8;
   const storiaMax = dip.storiaMax ?? 12;
   const scadenzaMs = (dip.scadenzaBozzaMin ?? 15) * 60_000;
-  const ctx: Contesto = { sala: dip.sala, store: dip.store, adesso, mittente };
+  const ctx: Contesto = { sala: dip.sala, store: dip.store, adesso, mittente, messaggio: crypto.randomUUID(), scritto: [], serate: new Set(), piantine: [] };
+  // se qualcosa è già stato scritto, un errore dopo non deve far credere il contrario
+  const oppure = (msg: string) =>
+    ctx.scritto.length ? `Ho già scritto:\n${ctx.scritto.join("\n")}\nPoi c'è stato un errore tecnico: non ripetere il messaggio, controlla il riepilogo.` : msg;
 
   const conv = await dip.store.conversazione(mittente);
   let bozzaTesto: string | undefined;
@@ -105,13 +115,13 @@ export async function rispondi(dip: Dipendenze, mittente: string, testo: string)
     { role: "user", content: testo },
   ];
 
-  let risposta = MSG_TROPPI_GIRI;
+  let risposta: string | undefined;
   try {
     for (let giro = 0; giro < maxGiri; giro++) {
       const m = await dip.chiama(messaggi, STRUMENTI);
-      messaggi.push({ role: "assistant", content: m.content ?? null, ...(m.tool_calls?.length ? { tool_calls: m.tool_calls } : {}) });
+      messaggi.push({ role: "assistant", content: m.content ?? null, ...(m.tool_calls?.length ? { tool_calls: m.tool_calls } : {}), ...(m.reasoning_details ? { reasoning_details: m.reasoning_details } : {}) });
       if (!m.tool_calls?.length) {
-        risposta = (m.content ?? "").trim() || MSG_ERRORE;
+        risposta = (m.content ?? "").trim() || oppure(MSG_ERRORE);
         break;
       }
       for (const c of m.tool_calls) {
@@ -136,8 +146,9 @@ export async function rispondi(dip: Dipendenze, mittente: string, testo: string)
     }
   } catch (e) {
     dip.traccia?.({ strumento: "(errore)", args: {}, esito: String(e) });
-    return { testo: MSG_ERRORE };
+    return { testo: oppure(MSG_ERRORE), serate: [...ctx.serate] };
   }
+  risposta ??= oppure(MSG_TROPPI_GIRI);
 
   // la storia tiene solo il testo scambiato: gli stati veri stanno negli strumenti
   const dopo = await dip.store.conversazione(mittente); // le bozze scritte dagli strumenti
@@ -145,5 +156,5 @@ export async function rispondi(dip: Dipendenze, mittente: string, testo: string)
   if (scaduta && dopo.bozza?.creata_il === bozzaScadutaDel) delete dopo.bozza; // quella scaduta se ne va, una nuova resta
   await dip.store.salvaConversazione(mittente, dopo);
   const nuova = dopo.bozza && dopo.bozza.creata_il !== conv.bozza?.creata_il;
-  return { testo: risposta, ...(nuova && dopo.bozza?.opzioni?.length ? { opzioni: dopo.bozza.opzioni } : {}) };
+  return { testo: risposta, ...(nuova && dopo.bozza?.opzioni?.length ? { opzioni: dopo.bozza.opzioni } : {}), serate: [...ctx.serate], piantine: ctx.piantine };
 }

@@ -1,9 +1,14 @@
 // Client OpenRouter (API compatibile OpenAI, con tool-calling). Solo fetch: gira in Node e nei Workers.
 import type { ChiamaModello, MessaggioModello } from "./agente";
 
+export const MODELLO_DEFAULT = "openai/gpt-6.1-terra"; // 0 errori su 45 messaggi nella prova del 5/11/2026
+export const SFORZO_DEFAULT = "low";
+
 export interface OpzioniOpenRouter {
   chiave: string;
   modello: string;
+  /** Quanto ragiona il modello: "low", "medium", "high". */
+  sforzo?: string;
   timeoutMs?: number;
   /** Per le prove: sostituisce fetch. */
   fetchImpl?: typeof fetch;
@@ -23,7 +28,9 @@ export function clientOpenRouter(o: OpzioniOpenRouter): ChiamaModello {
           messages: messaggi,
           tools: strumenti.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })),
           tool_choice: "auto",
-          temperature: 0,
+          ...(o.sforzo ? { reasoning: { effort: o.sforzo } } : {}),
+          // i nomi dei clienti non devono finire a fornitori che conservano i dati
+          provider: { require_parameters: true, data_collection: "deny" },
         }),
         signal: ctrl.signal,
       });

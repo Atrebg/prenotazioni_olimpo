@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "../src/app";
 import { Coda } from "../src/coda";
 import { ChiaveValoreStore } from "../src/dostore";
-import { dataPulsante, elencoChat, gestisciUpdate, spezza, type Update } from "../src/telegram";
+import { dataPulsante, elencoChat, gestisciUpdate, inviaMessaggio, spezza, type Update } from "../src/telegram";
 import { MemoriaStore } from "../src/store";
 import type { MessaggioModello } from "../src/agente";
 import { ADESSO, SABATO, sala } from "./aiuti";
@@ -14,7 +14,7 @@ function rete(mosse: MessaggioModello[]) {
   const telegram: { metodo: string; corpo: any }[] = [];
   let i = 0;
   const fetchImpl = (async (url: string, init: any) => {
-    const corpo = JSON.parse(init.body);
+    const corpo = init.body instanceof FormData ? Object.fromEntries(init.body.entries()) : JSON.parse(init.body);
     if (url.startsWith("https://api.telegram.org/bot")) {
       telegram.push({ metodo: url.split("/").pop()!, corpo });
       return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 });
@@ -70,6 +70,58 @@ describe("gestisciUpdate", () => {
     await gestisciUpdate(dip, cfg(r.fetchImpl), u);
     expect(r.telegram.map((t) => t.metodo)).toEqual(["answerCallbackQuery", "sendChatAction", "sendMessage"]);
     expect(r.inviati()[0].corpo.text).toBe("ho letto: Secondo turno");
+  });
+});
+
+describe("piantina e riepilogo senza modello", () => {
+  const niente = { chiama: async () => { throw new Error("il modello non va chiamato"); } };
+  const png = async () => new Uint8Array([1, 2, 3]);
+  const tocco = (data: string): Update => ({ update_id: 2, callback_query: { id: "cb", data, message: { chat: { id: 111 } } } });
+  it("il pulsante manda un'immagine per turno", async () => {
+    const r = rete([]);
+    await gestisciUpdate({ ...dipSenzaModello(), ...niente }, { ...cfg(r.fetchImpl), disegna: png }, tocco(`piantina:${SABATO}`));
+    const foto = r.telegram.filter((t) => t.metodo === "sendPhoto");
+    expect(foto.map((f) => f.corpo.caption)).toEqual([expect.stringMatching(/sab 14\/11 · primo turno/), expect.stringMatching(/secondo turno/)]);
+  });
+  it("senza convertitore manda un documento HTML", async () => {
+    const r = rete([]);
+    await gestisciUpdate({ ...dipSenzaModello(), ...niente }, cfg(r.fetchImpl), tocco(`piantina:${SABATO}`));
+    const doc = r.telegram.filter((t) => t.metodo === "sendDocument");
+    expect(doc).toHaveLength(1);
+    expect(await (doc[0].corpo.document as File).text()).toMatch(/<svg[\s\S]*<svg/);
+  });
+  it("/riepilogo con la data risponde il riepilogo, senza data chiede il giorno", async () => {
+    const r = rete([]);
+    const dip = { ...dipSenzaModello(), ...niente };
+    await gestisciUpdate(dip, cfg(r.fetchImpl), msg(1, 111, `/riepilogo ${SABATO}`));
+    expect(r.inviati()[0].corpo.text).toMatch(/Riepilogo sab 14\/11/);
+    await gestisciUpdate(dip, cfg(r.fetchImpl), msg(2, 111, "/riepilogo"));
+    const giorni = r.inviati()[1].corpo.reply_markup.inline_keyboard.flat();
+    expect(giorni[0]).toEqual({ text: "oggi sab 07/11", callback_data: "riepilogo:2026-11-07" });
+  });
+  it("una data non valida nel pulsante dà un messaggio, non un errore", async () => {
+    const r = rete([]);
+    await gestisciUpdate({ ...dipSenzaModello(), ...niente }, cfg(r.fetchImpl), tocco("piantina:2026-02-31"));
+    expect(r.inviati()[0].corpo.text).toMatch(/non valida/);
+  });
+  it("dopo una prenotazione ci sono i pulsanti della serata", async () => {
+    const r = rete([]);
+    let n = 0;
+    const chiama = async () => (n++ ? { role: "assistant", content: "✓" } : { role: "assistant", content: null, tool_calls: [chiamata("1", "registra", { nome: "Rossi", coperti: 4, data: SABATO, turno: 1, unita: "t14" })] }) as MessaggioModello;
+    await gestisciUpdate({ ...dipSenzaModello(), chiama }, cfg(r.fetchImpl), msg(1, 111, "Rossi 4"));
+    expect(r.inviati()[0].corpo.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data)).toEqual([`piantina:${SABATO}`, `riepilogo:${SABATO}`]);
+  });
+  it("se il modello chiede di mostrare la piantina, arriva dopo la risposta", async () => {
+    const r = rete([]);
+    let n = 0;
+    const chiama = async () => (n++ ? { role: "assistant", content: "Eccola" } : { role: "assistant", content: null, tool_calls: [chiamata("1", "mostra_piantina", { data: SABATO })] }) as MessaggioModello;
+    await gestisciUpdate({ ...dipSenzaModello(), chiama }, { ...cfg(r.fetchImpl), disegna: png }, msg(1, 111, "piantina di sabato"));
+    expect(r.telegram.slice(1).map((t) => t.metodo)).toEqual(["sendMessage", "sendPhoto", "sendPhoto"]);
+  });
+  it("tre opzioni vanno su due righe", async () => {
+    const r = rete([]);
+    await inviaMessaggio(cfg(r.fetchImpl), "111", "x", ["a", "b", "c"]);
+    expect(r.inviati()[0].corpo.reply_markup.inline_keyboard.map((x: any) => x.length)).toEqual([2, 1]);
   });
 });
 

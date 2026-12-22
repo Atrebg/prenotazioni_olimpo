@@ -31,4 +31,6 @@ export interface Bozza {
 export interface Conversazione {
   storia: { role: "user" | "assistant"; content: string }[];
   bozza?: Bozza;
+  /** Regole che l'agente ha chiesto di poter rompere: la conferma vale solo da un messaggio successivo. */
+  deroghe?: { chiave: string; messaggio: string; creata_il: string }[];
 }

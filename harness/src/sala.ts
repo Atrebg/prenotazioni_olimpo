@@ -2,7 +2,10 @@
 //   - tavolo semplice (panca, rettangolare, tondo, quadrato): una prenotazione, coperti <= posti;
 //   - tavolo lungo: un gruppo fino ai suoi posti (20) oppure due gruppi fino a 8 ciascuno;
 //   - blocco separabile di k quadrati: pezzi contigui; intero = posti del blocco, pezzo da j >= 2 quadrati 2j + 2 posti,
-//     un quadrato da solo `posti_quadrato_separato`.
+//     un quadrato da solo `posti_quadrato_separato`;
+//   - unione confermata: due o più tavoli interi attaccati, con i posti scritti nella piantina.
+import type { Disposizioni } from "./passaggi";
+
 export const LUNGO_DUE_GRUPPI = 8;
 export const NOMI_TURNI = ["primo", "secondo", "terzo", "quarto"];
 const TIPI_SEMPLICI = ["panca", "rettangolare", "tondo", "quadrato"];
@@ -22,6 +25,10 @@ export interface DatiSala {
   turni: string[];
   posti_quadrato_separato?: number;
   tavoli: Tavolo[];
+  unioni?: { tavoli: string[]; posti: number | null; stato: string }[];
+  /** Da olimpo/impostazioni.json e dal calcolo dei passaggi (scripts/genera.mjs). */
+  impostazioni?: { minimo_persone?: Record<string, number>; passaggio_cm?: number };
+  disposizioni?: Disposizioni;
   [altro: string]: unknown;
 }
 
@@ -33,6 +40,7 @@ export interface Unita {
   quadrati?: [number, number]; // blocco: primo e ultimo quadrato del pezzo (contiguo)
   gruppo?: 1 | 2; // lungo
   intero?: boolean; // blocco: il pezzo è il blocco intero
+  unione?: string[]; // i tavoli uniti
 }
 
 export interface Turno {
@@ -57,8 +65,13 @@ export class Sala {
   private readonly postiSeparato: number;
   readonly unita: Unita[];
   private readonly perChiave = new Map<string, Unita>();
+  readonly unioni: { tavoli: string[]; posti: number }[];
+  /** Sotto questo numero di persone il tavolo si dà solo se lo dice il proprietario. */
+  readonly minimoPersone: Record<string, number>;
+  readonly passaggioCm: number;
+  readonly disposizioni: Disposizioni;
 
-  constructor(dati: DatiSala) {
+  constructor(readonly dati: DatiSala) {
     this.nome = dati.nome ?? "sala";
     this.postiSeparato = Number(dati.posti_quadrato_separato ?? 4);
     const inizi = (dati.turni ?? []).map(String);
@@ -78,7 +91,26 @@ export class Sala {
       if (![...TIPI_SEMPLICI, "blocco", "lungo"].includes(t.tipo)) throw new Error(`tavolo ${id}: tipo ${t.tipo} sconosciuto`);
       this.perId.set(id, t);
     }
-    this.unita = this.tavoli.flatMap((t) => this.unitaDel(t));
+    this.minimoPersone = dati.impostazioni?.minimo_persone ?? {};
+    for (const id of Object.keys(this.minimoPersone)) if (!this.perId.has(id)) throw new Error(`impostazioni: il tavolo ${id} non è nella piantina`);
+    this.passaggioCm = dati.impostazioni?.passaggio_cm ?? 80;
+    this.disposizioni = dati.disposizioni ?? {};
+    this.unioni = (dati.unioni ?? []).filter((x) => x.stato === "confermata").map((x) => ({ tavoli: x.tavoli.map(String), posti: Number(x.posti) }));
+    const inUnione = new Set<string>();
+    for (const x of this.unioni) {
+      if (!Number.isInteger(x.posti) || x.posti <= 0) throw new Error(`unione ${x.tavoli.join("+")}: posti non indicati`);
+      for (const id of x.tavoli) {
+        const t = this.perId.get(id);
+        if (!t) throw new Error(`unione ${x.tavoli.join("+")}: il tavolo ${id} non c'è`);
+        if (t.tipo === "lungo" || t.separabile) throw new Error(`unione ${x.tavoli.join("+")}: il tavolo ${id} si divide, non gestito`);
+        if (inUnione.has(id)) throw new Error(`il tavolo ${id} è in due unioni: non gestito`);
+        inUnione.add(id);
+      }
+    }
+    this.unita = [
+      ...this.tavoli.flatMap((t) => this.unitaDel(t)),
+      ...this.unioni.map((x) => ({ chiave: `t${x.tavoli.join("+")}`, tavolo: x.tavoli.join("+"), tipo: "unione", posti: x.posti, unione: x.tavoli })),
+    ];
     for (const u of this.unita) this.perChiave.set(u.chiave, u);
   }
 
@@ -134,6 +166,7 @@ export class Sala {
   etichetta(chiave: string): string {
     const u = this.perChiave.get(chiave);
     if (!u) return chiave;
+    if (u.unione) return `tavoli ${u.tavolo} uniti`;
     if (u.gruppo) return `tavolo ${u.tavolo}, gruppo ${u.gruppo}`;
     if (u.quadrati) {
       const t = this.perId.get(u.tavolo)!;
@@ -150,7 +183,14 @@ export class Sala {
    */
   maxUnita(c: number): number {
     let n = 0;
+    // un'unione vale o come tavolo unico o come i suoi tavoli separati: si prende il caso migliore
+    const uniti = new Set(this.unioni.flatMap((x) => x.tavoli));
+    for (const x of this.unioni) {
+      const separati = x.tavoli.filter((id) => this.perId.get(id)!.posti >= c).length;
+      n += Math.max(separati, Number(x.posti >= c));
+    }
     for (const t of this.tavoli) {
+      if (uniti.has(String(t.id))) continue;
       if (t.tipo === "lungo") {
         n += c <= LUNGO_DUE_GRUPPI ? 2 : Number(c <= t.posti);
       } else if (t.tipo === "blocco" && t.separabile) {

@@ -4,7 +4,8 @@ import type { Sala } from "./sala";
 import type { Store } from "./store";
 import type { Bozza, Prenotazione, Serata } from "./tipi";
 import { controllaData, dataLocale, giornoSettimana, turnoPerOrario } from "./orari";
-import { dimostratoPieno, punteggio, validaTurno, type Posto } from "./validatore";
+import { deroghe } from "./deroghe";
+import { dimostratoPieno, punteggio, sistemaLungo, validaTurno, type Posto } from "./validatore";
 
 export class ErroreStrumento extends Error {}
 
@@ -13,6 +14,13 @@ export interface Contesto {
   store: Store;
   adesso: () => Date;
   mittente: string;
+  /** Identifica il messaggio del proprietario a cui si sta rispondendo. */
+  messaggio: string;
+  /** Righe di ciò che è stato scritto rispondendo a questo messaggio, e le serate toccate. */
+  scritto: string[];
+  serate: Set<string>;
+  /** Serate di cui mandare la piantina dopo la risposta. */
+  piantine: string[];
 }
 
 export interface Strumento {
@@ -52,7 +60,7 @@ function copertiOk(sala: Sala, c: unknown): number {
   return n;
 }
 
-const attive = (s: Serata, turno: number) => s.prenotazioni.filter((p) => p.stato === "accettata" && p.turno === turno);
+export const attive = (s: Serata, turno: number) => s.prenotazioni.filter((p) => p.stato === "accettata" && p.turno === turno);
 const comePosto = (p: Prenotazione): Posto => ({ id: p.id, nome: p.nome, coperti: p.coperti, unita: p.unita });
 
 function trovaPrenotazione(s: Serata, id: unknown): Prenotazione {
@@ -79,7 +87,37 @@ function riassegna(s: Serata, turno: number, lista: unknown, tranne?: string): M
 function pianoDelTurno(s: Serata, turno: number, cambi: Map<string, string>, aggiunta?: Posto): Posto[] {
   const posti = attive(s, turno).map((p) => ({ ...comePosto(p), unita: cambi.get(p.id) ?? p.unita }));
   if (aggiunta) posti.push(aggiunta);
-  return posti;
+  return sistemaLungo(posti);
+}
+
+const SCADENZA_DEROGA_MS = 15 * 60_000;
+const chiaveDeroga = (data: string, turno: number, coperti: number, unita: string) => [data, turno, coperti, unita].join("|");
+
+/** Segna che queste richieste vanno chieste al proprietario; quelle scadute si tolgono. */
+async function chiediDeroghe(ctx: Contesto, chiavi: string[]): Promise<void> {
+  if (!chiavi.length) return;
+  const c = await ctx.store.conversazione(ctx.mittente);
+  const ora = ctx.adesso();
+  const vive = (c.deroghe ?? []).filter((d) => ora.getTime() - Date.parse(d.creata_il) <= SCADENZA_DEROGA_MS);
+  // chi era già stato chiesto resta com'era: ripetere la ricerca non annulla la domanda
+  const nuove = chiavi.filter((k) => !vive.some((d) => d.chiave === k));
+  c.deroghe = [...vive, ...nuove.map((chiave) => ({ chiave, messaggio: ctx.messaggio, creata_il: ora.toISOString() }))];
+  await ctx.store.salvaConversazione(ctx.mittente, c);
+}
+
+/** Si ferma se il piano rompe una regola che spetta al proprietario e il suo sì non è arrivato dopo la domanda. */
+async function esigiConferma(ctx: Contesto, prima: Posto[], dopo: Posto[], chiave: string, conferma: unknown): Promise<void> {
+  const rotte = deroghe(ctx.sala, prima, dopo);
+  if (!rotte.length) return;
+  const c = await ctx.store.conversazione(ctx.mittente);
+  const chiesta = c.deroghe?.find((d) => d.chiave === chiave && ctx.adesso().getTime() - Date.parse(d.creata_il) <= SCADENZA_DEROGA_MS);
+  if (conferma === true && chiesta && chiesta.messaggio !== ctx.messaggio) {
+    c.deroghe = c.deroghe!.filter((d) => d !== chiesta);
+    await ctx.store.salvaConversazione(ctx.mittente, c);
+    return;
+  }
+  await chiediDeroghe(ctx, [chiave]);
+  throw new ErroreStrumento(`Non ho scritto nulla. Chiedi al proprietario (memorizza_bozza con le opzioni): ${rotte.join("; ")}. Dopo il suo sì ripeti con proprietario_conferma=true`);
 }
 
 function esigiPianoValido(sala: Sala, posti: Posto[]): void {
@@ -87,22 +125,37 @@ function esigiPianoValido(sala: Sala, posti: Posto[]): void {
   if (errori.length) throw new ErroreStrumento(`piano non ammesso: ${errori.join("; ")}`);
 }
 
-async function salva(ctx: Contesto, s: Serata): Promise<void> {
+async function salva(ctx: Contesto, s: Serata, riga: string): Promise<void> {
   s.versione += 1;
+  ctx.sala.turni.forEach((_, i) => sistemaLungo(attive(s, i)));
   await ctx.store.salvaSerata(s);
+  ctx.scritto.push(riga);
+  ctx.serate.add(s.data);
 }
 
-function nomeTurno(sala: Sala, t: number): string {
+export function nomeTurno(sala: Sala, t: number): string {
   return `${sala.turni[t].nome} turno (${sala.turni[t].inizio})`;
 }
 
-function dataBreve(data: string): string {
+export function dataBreve(data: string): string {
   const [, m, g] = data.split("-");
   return `${giornoSettimana(data).slice(0, 3)} ${g}/${m}`;
 }
 
 function conferma(sala: Sala, p: Prenotazione): string {
   return `✓ ${p.nome} · ${p.coperti} ${p.coperti === 1 ? "persona" : "persone"} · ${dataBreve(p.data)} · ${nomeTurno(sala, p.turno)}${p.note ? ` · ${p.note}` : ""}`;
+}
+
+/** Il riepilogo di una serata, uguale per l'agente e per il pulsante. */
+export function testoRiepilogo(sala: Sala, s: Serata): string {
+  const righe = [`Riepilogo ${dataBreve(s.data)}`];
+  sala.turni.forEach((t, i) => {
+    const lista = attive(s, i);
+    righe.push(`${t.nome[0].toUpperCase()}${t.nome.slice(1)} turno (${t.inizio}): ${lista.length} prenotazioni, ${lista.reduce((n, p) => n + p.coperti, 0)} coperti`);
+    const ord = [...lista].sort((x, y) => x.prenotata_il.localeCompare(y.prenotata_il));
+    for (const p of ord) righe.push(`  ${p.nome} ${p.coperti} · ${sala.etichetta(p.unita)}${p.fissata ? " (fissata)" : ""}${p.note ? ` · ${p.note}` : ""}`);
+  });
+  return righe.join("\n");
 }
 
 function vista(sala: Sala, p: Prenotazione) {
@@ -116,6 +169,7 @@ interface Opzione {
   dove: string;
   costo: number;
   posti_vuoti: number;
+  deroghe: string[]; // regole che rompe: serve il sì del proprietario
   sposta: { prenotazione_id: string; nome: string; da: string; a: string }[];
 }
 
@@ -130,25 +184,28 @@ function cercaPostoNelTurno(sala: Sala, esistenti: Prenotazione[], coperti: numb
     const piano = [...base, nuova(u.chiave)];
     if (validaTurno(sala, piano).length) continue;
     const sc = punteggio(sala, piano);
-    opzioni.push({ unita: u.chiave, dove: sala.etichetta(u.chiave), costo: sc.costo - costoBase, posti_vuoti: u.posti - coperti, sposta: [] });
+    opzioni.push({ unita: u.chiave, dove: sala.etichetta(u.chiave), costo: sc.costo - costoBase, posti_vuoti: u.posti - coperti, deroghe: deroghe(sala, base, piano), sposta: [] });
   }
-  if (opzioni.length || MAX_SPOSTAMENTI_PROVATI < 1) return ordina(opzioni);
+  if (opzioni.some((o) => !o.deroghe.length) || MAX_SPOSTAMENTI_PROVATI < 1) return ordina(opzioni);
 
-  // nessun posto senza spostare nessuno: provo a spostare UNA prenotazione non fissata
+  // nessun posto senza spostare nessuno (o solo rompendo una regola): provo a spostare UNA prenotazione non fissata
   for (const b of esistenti) {
     if (b.fissata) continue;
     for (const u2 of sala.unita) {
       if (u2.chiave === b.unita || u2.posti < b.coperti) continue;
+      // spostare qualcuno sul tavolo grande per far posto a un gruppo piccolo consuma lo stesso il tavolo grande: si chiede
+      if (coperti < (sala.minimoPersone[u2.tavolo] ?? 0)) continue;
       const spostata = base.map((p) => (p.id === b.id ? { ...p, unita: u2.chiave } : p));
       if (validaTurno(sala, spostata).length) continue;
       for (const u of candidate) {
         const piano = [...spostata, nuova(u.chiave)];
-        if (validaTurno(sala, piano).length) continue;
+        if (validaTurno(sala, piano).length || deroghe(sala, base, piano).length) continue;
         opzioni.push({
           unita: u.chiave,
           dove: sala.etichetta(u.chiave),
           costo: punteggio(sala, piano).costo - costoBase,
           posti_vuoti: u.posti - coperti,
+          deroghe: [],
           sposta: [{ prenotazione_id: b.id, nome: b.nome, da: sala.etichetta(b.unita), a: sala.etichetta(u2.chiave) }],
         });
       }
@@ -158,7 +215,7 @@ function cercaPostoNelTurno(sala: Sala, esistenti: Prenotazione[], coperti: numb
 }
 
 function ordina(o: Opzione[]): Opzione[] {
-  return o.sort((a, b) => a.sposta.length - b.sposta.length || a.costo - b.costo || a.unita.localeCompare(b.unita)).slice(0, MAX_OPZIONI);
+  return o.sort((a, b) => a.deroghe.length - b.deroghe.length || a.sposta.length - b.sposta.length || a.costo - b.costo || a.unita.localeCompare(b.unita)).slice(0, MAX_OPZIONI);
 }
 
 // ---------- strumenti ----------
@@ -175,6 +232,8 @@ const schemaRiassegna = {
   },
 };
 
+const schemaConferma = { type: "boolean", description: "true solo se il proprietario ha risposto sì alla domanda su una regola da rompere (deroghe)" };
+
 export const STRUMENTI: Strumento[] = [
   {
     name: "piantina",
@@ -190,6 +249,8 @@ export const STRUMENTI: Strumento[] = [
           ...(t.tipo === "blocco" ? { quadrati: t.moduli, separabile: !!t.separabile } : {}),
           posti_assegnabili: sala.unitaDel(t).map((u) => ({ unita: u.chiave, nome: sala.etichetta(u.chiave), posti: u.posti })),
         })),
+        unioni: sala.unioni.map((x) => ({ unita: `t${x.tavoli.join("+")}`, posti: x.posti })),
+        minimo_persone: sala.minimoPersone,
         regole: "Lungo (11): un gruppo fino a 20 oppure due fino a 8. Blocchi separabili: pezzi contigui; un quadrato da solo ha 4 posti, un pezzo da j>=2 quadrati ne ha 2j+2.",
       };
     },
@@ -234,14 +295,7 @@ export const STRUMENTI: Strumento[] = [
     async esegui(a, ctx) {
       const data = controllaDataCtx(ctx, a.data);
       const s = await ctx.store.serata(data);
-      const righe = [`Riepilogo ${dataBreve(data)}`];
-      ctx.sala.turni.forEach((t, i) => {
-        const lista = attive(s, i);
-        righe.push(`${t.nome[0].toUpperCase()}${t.nome.slice(1)} turno (${t.inizio}): ${lista.length} prenotazioni, ${lista.reduce((n, p) => n + p.coperti, 0)} coperti`);
-        const ord = [...lista].sort((x, y) => x.prenotata_il.localeCompare(y.prenotata_il));
-        for (const p of ord) righe.push(`  ${p.nome} ${p.coperti} · ${ctx.sala.etichetta(p.unita)}${p.fissata ? " (fissata)" : ""}${p.note ? ` · ${p.note}` : ""}`);
-      });
-      return { testo: righe.join("\n") };
+      return { testo: testoRiepilogo(ctx.sala, s) };
     },
   },
   {
@@ -251,7 +305,12 @@ export const STRUMENTI: Strumento[] = [
       "Se risponde dimostrato_pieno=true il turno è sicuramente pieno per quel gruppo; se non trova posto ma dimostrato_pieno=false NON dire \"pieno\": di' che non hai trovato posto.",
     parameters: {
       type: "object",
-      properties: { data: schemaData, turno: schemaTurno, coperti: { type: "integer" } },
+      properties: {
+        data: schemaData,
+        turno: schemaTurno,
+        coperti: { type: "integer" },
+        prenotazione_id: { type: "string", description: "Se il posto serve a una prenotazione che c'è già (cambia persone o turno): il suo posto di adesso conta come libero" },
+      },
       required: ["data", "turno", "coperti"],
     },
     async esegui(a, ctx) {
@@ -259,15 +318,20 @@ export const STRUMENTI: Strumento[] = [
       const t = turnoIdx(ctx.sala, a.turno);
       const coperti = copertiOk(ctx.sala, a.coperti);
       const s = await ctx.store.serata(data);
-      const esistenti = attive(s, t);
+      if (a.prenotazione_id) trovaPrenotazione(s, a.prenotazione_id);
+      const esistenti = attive(s, t).filter((p) => p.id !== a.prenotazione_id);
       const opzioni = cercaPostoNelTurno(ctx.sala, esistenti, coperti);
       const pieno = dimostratoPieno(ctx.sala, [...esistenti.map((p) => p.coperti), coperti]);
+      await chiediDeroghe(ctx, opzioni.filter((o) => o.deroghe.length).map((o) => chiaveDeroga(data, t, coperti, o.unita)));
+      const soloDeroghe = opzioni.length > 0 && opzioni.every((o) => o.deroghe.length);
       return {
         turno: nomeTurno(ctx.sala, t),
         esito: opzioni.length ? "trovato" : "non_trovato",
         dimostrato_pieno: pieno,
         opzioni,
-        nota: opzioni.length
+        nota: soloDeroghe
+          ? "Ogni opzione rompe una regola (deroghe): non registrare. Chiedi al proprietario con memorizza_bozza e le opzioni: metterlo lì, l'altro turno (se cerca_posto lo trova) o rifiutare. Dopo il sì, registra con proprietario_conferma=true."
+          : opzioni.length
           ? "Scegli la prima opzione salvo richieste del proprietario; con sposta[] vanno passate a registra come riassegna."
           : pieno
             ? "Il conteggio dimostra che in questo turno non c'è posto."
@@ -309,6 +373,7 @@ export const STRUMENTI: Strumento[] = [
         ora_richiesta: { type: "string", description: "Orario chiesto dal cliente, HH:MM, se c'è" },
         note: { type: "string" },
         riassegna: schemaRiassegna,
+        proprietario_conferma: schemaConferma,
         altra_prenotazione_stesso_nome: { type: "boolean", description: "true solo se il proprietario ha detto che è un'altra prenotazione di un nome già presente" },
       },
       required: ["nome", "coperti", "data", "turno", "unita"],
@@ -328,7 +393,9 @@ export const STRUMENTI: Strumento[] = [
       }
       const id = `P${s.prossimo_id}`;
       const cambi = riassegna(s, t, a.riassegna);
-      esigiPianoValido(ctx.sala, pianoDelTurno(s, t, cambi, { id, nome, coperti, unita: String(a.unita) }));
+      const piano = pianoDelTurno(s, t, cambi, { id, nome, coperti, unita: String(a.unita) });
+      esigiPianoValido(ctx.sala, piano);
+      await esigiConferma(ctx, attive(s, t).map(comePosto), piano, chiaveDeroga(data, t, coperti, String(a.unita)), a.proprietario_conferma);
       for (const p of attive(s, t)) if (cambi.has(p.id)) p.unita = cambi.get(p.id)!;
       const nuova: Prenotazione = {
         id,
@@ -344,8 +411,9 @@ export const STRUMENTI: Strumento[] = [
       };
       s.prenotazioni.push(nuova);
       s.prossimo_id += 1;
-      await salva(ctx, s);
-      return { registrata: true, id, conferma: conferma(ctx.sala, nuova) };
+      const riga = conferma(ctx.sala, nuova);
+      await salva(ctx, s, riga);
+      return { registrata: true, id, conferma: riga };
     },
   },
   {
@@ -357,8 +425,9 @@ export const STRUMENTI: Strumento[] = [
       const s = await ctx.store.serata(data);
       const p = trovaPrenotazione(s, a.prenotazione_id);
       p.stato = "annullata";
-      await salva(ctx, s);
-      return { annullata: true, testo: `✓ Annullata: ${p.nome} · ${p.coperti} · ${dataBreve(data)} · ${nomeTurno(ctx.sala, p.turno)}` };
+      const testo = `✓ Annullata: ${p.nome} · ${p.coperti} · ${dataBreve(data)} · ${nomeTurno(ctx.sala, p.turno)}`;
+      await salva(ctx, s, testo);
+      return { annullata: true, testo };
     },
   },
   {
@@ -377,6 +446,7 @@ export const STRUMENTI: Strumento[] = [
         nuovo_turno: schemaTurno,
         cliente_ha_accettato: { type: "boolean" },
         riassegna: schemaRiassegna,
+        proprietario_conferma: schemaConferma,
       },
       required: ["data", "prenotazione_id"],
     },
@@ -398,14 +468,20 @@ export const STRUMENTI: Strumento[] = [
       const cambi = riassegna(s, turnoNuovo, a.riassegna, p.id);
       const altri = attive(s, turnoNuovo).filter((x) => x.id !== p.id);
       const piano = [...altri.map((x) => ({ ...comePosto(x), unita: cambi.get(x.id) ?? x.unita })), { id: p.id, nome: p.nome, coperti, unita }];
+      sistemaLungo(piano);
+      if (!a.unita && coperti > ctx.sala.unitaPerChiave(p.unita)!.posti) {
+        throw new ErroreStrumento(`${p.nome} in ${coperti} non sta più dov'è (${ctx.sala.unitaPerChiave(p.unita)!.posti} posti): cerca subito un altro posto con cerca_posto con prenotazione_id=${p.id}, poi ripeti modifica con unita`);
+      }
       esigiPianoValido(ctx.sala, piano);
+      await esigiConferma(ctx, attive(s, turnoNuovo).map(comePosto), piano, chiaveDeroga(data, turnoNuovo, coperti, unita), a.proprietario_conferma);
       for (const x of altri) if (cambi.has(x.id)) x.unita = cambi.get(x.id)!;
       p.coperti = coperti;
       p.unita = unita;
       p.turno = turnoNuovo;
       if (a.note !== undefined) p.note = String(a.note) || undefined;
-      await salva(ctx, s);
-      return { modificata: true, conferma: conferma(ctx.sala, p) };
+      const riga = conferma(ctx.sala, p);
+      await salva(ctx, s, riga);
+      return { modificata: true, conferma: riga };
     },
   },
   {
@@ -424,11 +500,14 @@ export const STRUMENTI: Strumento[] = [
       const p = trovaPrenotazione(s, a.prenotazione_id);
       const cambi = riassegna(s, p.turno, a.riassegna, p.id);
       cambi.set(p.id, String(a.unita));
-      esigiPianoValido(ctx.sala, pianoDelTurno(s, p.turno, cambi));
+      const piano = pianoDelTurno(s, p.turno, cambi);
+      esigiPianoValido(ctx.sala, piano);
+      const avvisi = deroghe(ctx.sala, attive(s, p.turno).map(comePosto), piano); // l'ha ordinato lui: si esegue e si dice
       for (const x of attive(s, p.turno)) if (cambi.has(x.id)) x.unita = cambi.get(x.id)!;
       p.fissata = true;
-      await salva(ctx, s);
-      return { fissata: true, id: p.id, dove: ctx.sala.etichetta(p.unita), testo: `✓ ${p.nome} fissata: ${ctx.sala.etichetta(p.unita)}` };
+      const testo = `✓ ${p.nome} fissata: ${ctx.sala.etichetta(p.unita)}`;
+      await salva(ctx, s, testo);
+      return { fissata: true, id: p.id, dove: ctx.sala.etichetta(p.unita), testo, avvisi };
     },
   },
   {
@@ -440,8 +519,9 @@ export const STRUMENTI: Strumento[] = [
       const s = await ctx.store.serata(data);
       const p = trovaPrenotazione(s, a.prenotazione_id);
       p.fissata = false;
-      await salva(ctx, s);
-      return { liberata: true, testo: `✓ ${p.nome}: di nuovo automatica` };
+      const testo = `✓ ${p.nome}: di nuovo automatica`;
+      await salva(ctx, s, testo);
+      return { liberata: true, testo };
     },
   },
   {
@@ -476,8 +556,18 @@ export const STRUMENTI: Strumento[] = [
     },
   },
   {
+    name: "mostra_piantina",
+    description: "Manda al proprietario l'immagine della sala di una serata, con chi siede a ogni tavolo nei due turni. Arriva dopo la tua risposta: non descriverla.",
+    parameters: { type: "object", properties: { data: schemaData }, required: ["data"] },
+    async esegui(a, ctx) {
+      const data = controllaDataCtx(ctx, a.data);
+      if (!ctx.piantine.includes(data)) ctx.piantine.push(data);
+      return { in_arrivo: true };
+    },
+  },
+  {
     name: "link_piantina",
-    description: "Indirizzo della piantina della sala (si apre nel browser): i tavoli hanno i numeri. Da dare al proprietario quando deve indicare un tavolo.",
+    description: "Indirizzo della piantina della sala vuota (si apre nel browser): i tavoli hanno i numeri. Da dare al proprietario quando deve indicare un tavolo.",
     parameters: { type: "object", properties: {} },
     async esegui() {
       return { url: URL_PIANTINA };

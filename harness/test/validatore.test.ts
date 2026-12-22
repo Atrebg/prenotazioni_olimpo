@@ -8,11 +8,12 @@ describe("sala", () => {
   it("legge la piantina vera", () => {
     expect(sala.turni.map((t) => [t.inizio, t.fine])).toEqual([["20:00", "21:30"], ["21:30", "24:00"]]);
     expect(sala.capienzaMassima).toBe(20);
-    expect(sala.unitaPerChiave("t21.q0-0")!.posti).toBe(4); // quadrato da solo
-    expect(sala.unitaPerChiave("t21.q0-1")!.posti).toBe(6); // intero
+    expect(sala.unitaPerChiave("t5.q0-0")!.posti).toBe(4); // quadrato da solo
+    expect(sala.unitaPerChiave("t21.q0-0")).toBeUndefined(); // 20-24 non si dividono
+    expect(sala.unitaPerChiave("t21.q0-1")!.posti).toBe(4);
     expect(sala.unitaPerChiave("t5.q0-1")!.posti).toBe(6); // 2 quadrati di un blocco da 3
     expect(sala.unitaPerChiave("t5.q0-2")!.posti).toBe(8);
-    expect(sala.etichetta("t21.q0-0")).toBe("tavolo 21, quadrato 1");
+    expect(sala.etichetta("t5.q0-0")).toBe("tavolo 5, quadrato 1");
   });
 });
 

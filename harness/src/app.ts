@@ -1,7 +1,7 @@
 // Il pezzo che sta tra Cloudflare e l'agente, senza tipi di Cloudflare così si prova in locale.
 import { Coda } from "./coda";
 import { ChiaveValoreStore, type ChiaveValore } from "./dostore";
-import { clientOpenRouter } from "./openrouter";
+import { clientOpenRouter, MODELLO_DEFAULT, SFORZO_DEFAULT } from "./openrouter";
 import { Sala, type DatiSala } from "./sala";
 import { elencoChat, gestisciUpdate, type EsitoUpdate, type Update } from "./telegram";
 import datiSala from "./generato/sala.json";
@@ -12,8 +12,6 @@ export interface Segreti {
   OWNER_CHAT_IDS: string;
   OPENROUTER_MODEL?: string;
 }
-
-export const MODELLO_DEFAULT = "google/gemini-2.5-flash";
 
 export class App {
   private readonly coda = new Coda();
@@ -35,7 +33,7 @@ export class App {
         {
           sala: this.sala,
           store: this.store,
-          chiama: clientOpenRouter({ chiave: this.env.OPENROUTER_API_KEY, modello: this.env.OPENROUTER_MODEL || MODELLO_DEFAULT, fetchImpl: this.opzioni.fetchImpl }),
+          chiama: clientOpenRouter({ chiave: this.env.OPENROUTER_API_KEY, modello: this.env.OPENROUTER_MODEL || MODELLO_DEFAULT, sforzo: SFORZO_DEFAULT, fetchImpl: this.opzioni.fetchImpl }),
           adesso: this.opzioni.adesso,
         },
         { token: this.env.TELEGRAM_BOT_TOKEN, ammessi: elencoChat(this.env.OWNER_CHAT_IDS), fetchImpl: this.opzioni.fetchImpl },

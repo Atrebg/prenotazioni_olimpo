@@ -1,11 +1,16 @@
 // Telegram: legge gli aggiornamenti (webhook o long polling), risponde, scarta i duplicati e chi non è autorizzato.
 import { rispondi, type Dipendenze } from "./agente";
+import { didascalia, paginaSerata, svgTurno } from "./mappa";
+import { aggiungiGiorni, controllaData, dataLocale } from "./orari";
+import { dataBreve, testoRiepilogo } from "./strumenti";
 
 export interface ConfigTelegram {
   token: string;
   /** Id delle chat autorizzate (il proprietario). Chiunque altro viene ignorato. */
   ammessi: string[];
   fetchImpl?: typeof fetch;
+  /** Da SVG a PNG. Se manca, la piantina si manda come pagina HTML. */
+  disegna?: (svg: string) => Promise<Uint8Array>;
 }
 
 export interface Update {
@@ -20,11 +25,10 @@ export function elencoChat(s: string | undefined): string[] {
   return (s ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 }
 
-async function api(cfg: ConfigTelegram, metodo: string, corpo: object): Promise<any> {
+async function api(cfg: ConfigTelegram, metodo: string, corpo: object | FormData): Promise<any> {
   const r = await (cfg.fetchImpl ?? fetch)(`https://api.telegram.org/bot${cfg.token}/${metodo}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(corpo),
+    ...(corpo instanceof FormData ? { body: corpo } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) }),
   });
   const j = (await r.json().catch(() => ({}))) as { ok?: boolean; description?: string; result?: unknown };
   if (!r.ok || j.ok === false) throw new Error(`Telegram ${metodo}: ${j.description ?? r.status}`);
@@ -53,16 +57,83 @@ export function dataPulsante(testo: string): string {
   return t;
 }
 
-export async function inviaMessaggio(cfg: ConfigTelegram, chat: string, testo: string, opzioni?: string[]): Promise<void> {
+export interface Pulsante {
+  text: string;
+  callback_data: string;
+}
+
+/** Due pulsanti per riga: di più, sul telefono si tagliano. */
+const righe = (p: Pulsante[]): Pulsante[][] => p.flatMap((_, i) => (i % 2 ? [] : [p.slice(i, i + 2)]));
+
+const pulsantiSerata = (data: string): Pulsante[] => [
+  { text: `Piantina ${dataBreve(data)}`, callback_data: `piantina:${data}` },
+  { text: `Riepilogo ${dataBreve(data)}`, callback_data: `riepilogo:${data}` },
+];
+
+export async function inviaMessaggio(cfg: ConfigTelegram, chat: string, testo: string, opzioni?: (string | Pulsante)[]): Promise<void> {
   const parti = spezza(testo);
   for (let i = 0; i < parti.length; i++) {
     const ultima = i === parti.length - 1;
     await api(cfg, "sendMessage", {
       chat_id: chat,
       text: parti[i],
-      ...(ultima && opzioni?.length ? { reply_markup: { inline_keyboard: [opzioni.map((o) => ({ text: o, callback_data: dataPulsante(o) }))] } } : {}),
+      ...(ultima && opzioni?.length ? { reply_markup: { inline_keyboard: righe(opzioni.map((o) => (typeof o === "string" ? { text: o, callback_data: dataPulsante(o) } : o))) } } : {}),
     });
   }
+}
+
+/** La sala di una serata, un'immagine per turno. */
+export async function inviaPiantina(dip: Dipendenze, cfg: ConfigTelegram, chat: string, data: string): Promise<void> {
+  const s = await dip.store.serata(data);
+  const manda = async (metodo: string, campo: string, file: Blob, nome: string, didasc: string) => {
+    const f = new FormData();
+    f.set("chat_id", chat);
+    f.set("caption", didasc);
+    f.set(campo, file, nome);
+    await api(cfg, metodo, f);
+  };
+  if (!cfg.disegna) {
+    await manda("sendDocument", "document", new Blob([paginaSerata(dip.sala, s)], { type: "text/html" }), `sala-${data}.html`, `Sala ${dataBreve(data)}`);
+    return;
+  }
+  for (let t = 0; t < dip.sala.turni.length; t++) {
+    const png = await cfg.disegna(svgTurno(dip.sala, s, t));
+    await manda("sendPhoto", "photo", new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }), `sala-${data}-${t + 1}.png`, didascalia(dip.sala, s, t));
+  }
+}
+
+const AIUTO =
+  "Scrivimi le prenotazioni come le diresti a voce: \"Rossi 4 sabato alle 20:30\". Posso anche modificarle, annullarle o spostarle di tavolo.\n/piantina: chi siede dove\n/riepilogo: l'elenco della serata";
+
+/** Comandi e pulsanti a cui si risponde senza modello, quindi senza costi. false = non è uno di questi. */
+async function comando(dip: Dipendenze, cfg: ConfigTelegram, chat: string, testo: string): Promise<boolean> {
+  if (/^\/(start|help|aiuto)\b/i.test(testo)) {
+    await inviaMessaggio(cfg, chat, AIUTO);
+    return true;
+  }
+  const m = /^\/?(piantina|riepilogo)(?:@\w+)?(?:[:\s]+(\d{4}-\d{2}-\d{2}))?$/i.exec(testo);
+  if (!m) return false;
+  const cosa = m[1].toLowerCase();
+  const oggi = dataLocale((dip.adesso ?? (() => new Date()))());
+  if (!m[2]) {
+    const giorni = Array.from({ length: 8 }, (_, i) => aggiungiGiorni(oggi, i));
+    await inviaMessaggio(cfg, chat, "Di quale giorno?", giorni.map((d, i) => ({ text: `${i ? "" : "oggi "}${dataBreve(d)}`, callback_data: `${cosa}:${d}` })));
+    return true;
+  }
+  const errore = controllaData(m[2], oggi);
+  if (errore) await inviaMessaggio(cfg, chat, errore);
+  else if (cosa === "riepilogo") await inviaMessaggio(cfg, chat, testoRiepilogo(dip.sala, await dip.store.serata(m[2])), pulsantiSerata(m[2]).slice(0, 1));
+  else await inviaPiantina(dip, cfg, chat, m[2]);
+  return true;
+}
+
+export async function impostaComandi(cfg: ConfigTelegram): Promise<void> {
+  await api(cfg, "setMyCommands", {
+    commands: [
+      { command: "piantina", description: "Chi siede dove, un'immagine per turno" },
+      { command: "riepilogo", description: "L'elenco delle prenotazioni di una serata" },
+    ],
+  });
 }
 
 export interface EsitoUpdate {
@@ -85,12 +156,14 @@ export async function gestisciUpdate(dip: Dipendenze, cfg: ConfigTelegram, u: Up
   try {
     if (cb) await api(cfg, "answerCallbackQuery", { callback_query_id: cb.id }).catch(() => undefined);
     await api(cfg, "sendChatAction", { chat_id: chat, action: "typing" }).catch(() => undefined);
+    if (await comando(dip, cfg, chat, testo)) return { stato: "risposto" };
     const r = await rispondi(dip, chat, testo);
-    await inviaMessaggio(cfg, chat, r.testo, r.opzioni);
+    await inviaMessaggio(cfg, chat, r.testo, r.opzioni ?? r.serate?.flatMap(pulsantiSerata));
+    for (const d of r.piantine ?? []) await inviaPiantina(dip, cfg, chat, d);
     return { stato: "risposto" };
   } catch (e) {
     const motivo = e instanceof Error ? e.message : String(e);
-    await inviaMessaggio(cfg, chat, "Non sono riuscito a rispondere (errore tecnico). Non ho scritto nulla di nuovo: riprova tra poco.").catch(() => undefined);
+    await inviaMessaggio(cfg, chat, "Non sono riuscito a rispondere (errore tecnico). Prima di ripetere una prenotazione controlla il /riepilogo.").catch(() => undefined);
     return { stato: "errore", motivo };
   }
 }

@@ -8,7 +8,7 @@ export const ADESSO = new Date("2026-11-07T10:00:00Z");
 export const SABATO = "2026-11-14";
 
 export function contesto(): Contesto {
-  return { sala, store: new MemoriaStore(), adesso: () => ADESSO, mittente: "t" };
+  return { sala, store: new MemoriaStore(), adesso: () => ADESSO, mittente: "t", messaggio: "m1", scritto: [], serate: new Set(), piantine: [] };
 }
 
 export async function usa(ctx: Contesto, nome: string, args: Record<string, unknown> = {}): Promise<any> {
